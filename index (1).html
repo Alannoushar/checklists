@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Checklist</title>
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#0f766e">
+<meta name="claude:search" content="A checklist and to-do app for phones. Add tasks, tick them off, set due reminders, repeat tasks daily, total amounts, use a calculator and see progress.">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#1a1d23;--mute:#667085;--line:#e3e6ea;--acc:#0f766e;--on:#fff;--warn:#b42318}
+@media(prefers-color-scheme:dark){:root{--bg:#111417;--card:#1b2025;--text:#eef1f4;--mute:#9aa4b2;--line:#2c333b;--acc:#2dd4bf;--on:#042f2e;--warn:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 16px 90px}
+h1{font-size:22px;margin:4px 0 2px}.sub{color:var(--mute);margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+input,select,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--card);min-height:44px}
+input,select{width:100%;min-width:0}input[type=checkbox]{width:24px;height:24px;min-height:0;accent-color:var(--acc);flex:none}
+button{cursor:pointer}.pri{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:600}
+.row{display:flex;gap:8px;margin-top:8px;align-items:center}.row>label{flex:1;min-width:0;font-size:13px;color:var(--mute)}
+.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px}.chips button{border-radius:99px;flex:none}
+.task{display:flex;gap:12px;align-items:center}.task .t{flex:1;min-width:0;overflow-wrap:anywhere;background:none;border:0;text-align:left;padding:0}
+.task small{display:block;color:var(--mute)}.done .t{text-decoration:line-through;color:var(--mute)}
+.late small,.alert{color:var(--warn)}.alert{border-color:var(--warn)}
+.x{border:0;background:none;color:var(--mute);min-width:44px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line)}
+nav button{flex:1;border:0;border-radius:0;min-height:58px;background:none;color:var(--mute)}
+[aria-pressed=true]{color:var(--acc);font-weight:700;border-color:var(--acc)}
+#screen{width:100%;text-align:right;font-size:28px;margin-bottom:8px}
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.keys button{min-height:56px;font-size:20px}
+.bar{height:10px;background:var(--line);border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+.big{font-size:34px;font-weight:700}
+#toast{position:fixed;bottom:68px;left:16px;right:16px;max-width:490px;margin:auto}
+[hidden]{display:none!important}
+</style></head><body>
+<main>
+<h1>My Checklist</h1><p class="sub" id="date"></p>
+<section id="tasks">
+ <div id="alerts" aria-live="polite"></div>
+ <form class="card" id="form">
+  <input id="title" placeholder="Add a task" aria-label="Task" required maxlength="200">
+  <div class="row"><select id="cat" aria-label="Category"><option>Personal</option><option>Study</option><option>Work</option><option>Shopping</option></select>
+  <input id="amt" type="number" step="any" inputmode="decimal" placeholder="Amount ₹" aria-label="Amount"></div>
+  <div class="row"><label>Due date<input id="due" type="date"></label><label>Time<input id="time" type="time"></label></div>
+  <div class="row"><label style="display:flex;gap:8px;align-items:center"><input id="daily" type="checkbox">Repeat daily</label>
+  <button type="button" id="cancel" hidden>Cancel</button><button class="pri" id="save">Add</button></div>
+ </form>
+ <div class="chips" id="filters"></div>
+ <div id="list"></div>
+ <div class="card" id="totals" hidden></div>
+</section>
+<section id="calc" hidden>
+ <div class="card"><input id="screen" inputmode="decimal" aria-label="Calculation" placeholder="0">
+ <div class="keys" id="keys"></div></div>
+</section>
+<section id="progress" hidden><div id="stats"></div>
+ <div class="card"><b>Backup</b><p class="sub">Your list is saved only in this browser. Copy the backup to move it to another phone.</p>
+ <input id="backup" placeholder="Paste a backup here to restore" aria-label="Backup">
+ <div class="row"><button id="copy">Copy backup</button><button id="restore">Restore</button></div><p id="msg" class="sub"></p></div>
+</section>
+</main>
+<div class="card" id="toast" hidden>Task deleted <button id="undo">Undo</button></div>
+<nav id="nav"><button data-v="tasks">✓ Tasks</button><button data-v="calc">🧮 Calculator</button><button data-v="progress">📊 Progress</button></nav>
+<script>
+const $=id=>document.getElementById(id),KEY='checklist-v1',CATS=['All','Daily','Due','Personal','Study','Work','Shopping'];
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10),today=()=>iso(new Date());
+let data={tasks:[],log:{}},view='tasks',filter='All',editing=null,removed=null,canSave=true;
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.tasks)data=s}catch(e){canSave=false}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){canSave=false}}
+const isDone=t=>t.daily?t.doneOn===today():!!t.doneOn;
+const when=t=>t.daily?(t.time?today()+'T'+t.time:''):(t.due?t.due+'T'+(t.time||'23:59'):'');
+const isLate=t=>!isDone(t)&&when(t)&&new Date(when(t))<=new Date();
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const money=n=>'₹'+(+n.toFixed(2)).toLocaleString('en-IN');
+
+function render(){
+ $('date').textContent=new Date().toDateString()+(canSave?'':' · Saving is blocked in this browser');
+ for(const v of['tasks','calc','progress'])$(v).hidden=v!==view;
+ for(const b of $('nav').children)b.setAttribute('aria-pressed',b.dataset.v===view);
+ $('filters').replaceChildren(...CATS.map(c=>{const b=el('button',{textContent:c,onclick:()=>{filter=c;render()}});b.setAttribute('aria-pressed',c===filter);return b}));
+ const late=data.tasks.filter(isLate);
+ $('alerts').replaceChildren(...(late.length?[el('div',{className:'card alert',textContent:'⏰ Due now: '+late.map(t=>t.title).join(', ')})]:[]));
+ const shown=data.tasks.filter(t=>filter==='All'||(filter==='Daily'?t.daily:filter==='Due'?when(t)&&!isDone(t):t.cat===filter))
+  .sort((a,b)=>isDone(a)-isDone(b)||(when(a)||'9').localeCompare(when(b)||'9'));
+ $('list').replaceChildren(...(shown.length?shown.map(row):[el('p',{className:'sub',textContent:'No tasks here yet. Add one above.'})]));
+ const priced=shown.filter(t=>t.amt!=null),sum=a=>a.reduce((n,t)=>n+t.amt,0);
+ $('totals').hidden=!priced.length;
+ $('totals').textContent=`Total ${money(sum(priced))} · Done ${money(sum(priced.filter(isDone)))} · Left ${money(sum(priced.filter(t=>!isDone(t))))}`;
+ stats();
+}
+function row(t){
+ const box=el('input',{type:'checkbox',checked:isDone(t),ariaLabel:'Done: '+t.title,onchange:()=>toggle(t)});
+ const info=[t.cat,t.daily?'Daily':t.due,t.time,t.amt!=null?money(t.amt):''].filter(Boolean).join(' · ');
+ const name=el('button',{type:'button',className:'t',onclick:()=>edit(t)},t.title,el('small',{textContent:(isLate(t)?'Overdue · ':'')+info}));
+ const del=el('button',{className:'x',textContent:'✕',ariaLabel:'Delete '+t.title,onclick:()=>remove(t)});
+ return el('div',{className:'card task'+(isDone(t)?' done':isLate(t)?' late':'')},box,name,del);
+}
+function toggle(t){
+ const d=today(),log=new Set(data.log[d]||[]);
+ if(isDone(t)){for(const k in data.log)if(k===d||!t.daily)data.log[k]=data.log[k].filter(i=>i!==t.id);t.doneOn=null}
+ else{t.doneOn=d;log.add(t.id);data.log[d]=[...log]}
+ save();render();
+}
+function reset(){editing=null;$('form').reset();$('save').textContent='Add';$('cancel').hidden=true}
+function edit(t){editing=t.id;$('title').value=t.title;$('cat').value=t.cat;$('amt').value=t.amt??'';$('due').value=t.due;$('time').value=t.time;$('daily').checked=t.daily;$('save').textContent='Save';$('cancel').hidden=false;$('title').focus();scrollTo(0,0)}
+function remove(t){removed=t;data.tasks=data.tasks.filter(x=>x!==t);if(editing===t.id)reset();save();render();$('toast').hidden=false;clearTimeout(remove.h);remove.h=setTimeout(()=>$('toast').hidden=true,5000)}
+$('undo').onclick=()=>{if(removed){data.tasks.push(removed);removed=null;save();render()}$('toast').hidden=true};
+$('cancel').onclick=reset;
+$('form').onsubmit=e=>{e.preventDefault();const title=$('title').value.trim();if(!title)return;
+ const f={title,cat:$('cat').value,amt:$('amt').value===''?null:+$('amt').value,due:$('daily').checked?'':$('due').value||($('time').value?today():''),time:$('time').value,daily:$('daily').checked};
+ const old=data.tasks.find(t=>t.id===editing);
+ if(old)Object.assign(old,f);else data.tasks.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),doneOn:null,...f});
+ reset();save();render()};
+
+function calculate(s){
+ const k=s.replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-').match(/\d*\.?\d+|\S/g)||[];let i=0;
+ const factor=()=>{let c=k[i++],v;if(c==='-')return -factor();if(c==='('){v=expr();if(k[i++]!==')')throw 0}else{v=Number(c);if(!isFinite(v))throw 0}while(k[i]==='%'){i++;v/=100}return v};
+ const term=()=>{let v=factor();while(k[i]==='*'||k[i]==='/')v=k[i++]==='*'?v*factor():v/factor();return v};
+ const expr=()=>{let v=term();while(k[i]==='+'||k[i]==='-')v=k[i++]==='+'?v+term():v-term();return v};
+ const r=expr();if(i<k.length||!isFinite(r))throw 0;return +r.toPrecision(12);
+}
+function answer(){try{$('screen').value=calculate($('screen').value)}catch(e){$('screen').value='Error'}}
+for(const c of['C','(',')','÷','7','8','9','×','4','5','6','−','1','2','3','+','%','0','.','=','⌫'])
+ $('keys').append(el('button',{textContent:c,className:c==='='?'pri':'',onclick:()=>{const s=$('screen');if(s.value==='Error')s.value='';
+  if(c==='C')s.value='';else if(c==='⌫')s.value=s.value.slice(0,-1);else if(c==='=')answer();else s.value+=c}}));
+$('screen').onkeydown=e=>{if(e.key==='Enter')answer()};
+
+function stats(){
+ const bar=(label,list)=>{const n=list.filter(isDone).length,p=list.length?Math.round(n/list.length*100):0,i=el('i');i.style.width=p+'%';
+  return el('div',{className:'card'},el('b',{textContent:label}),el('p',{className:'sub',textContent:`${n} of ${list.length} done (${p}%)`}),el('div',{className:'bar'},i))};
+ const d=new Date();let streak=0;if(!data.log[iso(d)]?.length)d.setDate(d.getDate()-1);
+ while(data.log[iso(d)]?.length){streak++;d.setDate(d.getDate()-1)}
+ $('stats').replaceChildren(el('div',{className:'card'},el('div',{className:'big',textContent:'🔥 '+streak}),el('div',{textContent:'day streak (at least one task done each day)'})),
+  bar('All tasks',data.tasks),bar('Daily tasks',data.tasks.filter(t=>t.daily)),...CATS.slice(3).map(c=>bar(c,data.tasks.filter(t=>t.cat===c))));
+}
+$('copy').onclick=async()=>{const s=JSON.stringify(data);try{await navigator.clipboard.writeText(s);$('msg').textContent='Backup copied.'}catch(e){$('backup').value=s;$('backup').select();$('msg').textContent='Select and copy the text above.'}};
+$('restore').onclick=()=>{try{const s=JSON.parse($('backup').value);if(!Array.isArray(s.tasks))throw 0;data={tasks:s.tasks,log:s.log||{}};save();render();$('msg').textContent='Restored.'}catch(e){$('msg').textContent='That is not a valid backup.'}};
+for(const b of $('nav').children)b.onclick=()=>{view=b.dataset.v;render()};
+
+const FIELDS=['title','cat','amt','due','time','screen'];
+function start(h){if(h&&h.f){view=h.view;filter=h.filter;editing=h.editing;FIELDS.forEach((id,n)=>$(id).value=h.f[n]);$('daily').checked=h.daily;if(editing){$('save').textContent='Save';$('cancel').hidden=false}}render()}
+window.claude?.hot?.snapshot(()=>({view,filter,editing,f:FIELDS.map(id=>$(id).value),daily:$('daily').checked}));
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+let day=today();setInterval(()=>{if(today()!==day||view==='tasks'&&!$('list').contains(document.activeElement)){day=today();render()}},30000);
+document.addEventListener('visibilitychange',()=>document.hidden||render());
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script></body></html>
